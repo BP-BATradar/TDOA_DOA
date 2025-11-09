@@ -9,22 +9,21 @@ from typing import List, Optional
 import numpy as np
 import sounddevice as sd
 
-from config.config import SAMPLE_RATE, CHUNK_DURATION, MAX_TDOA
+from config.config import SAMPLE_RATE, CHUNK_DURATION
 
 
 class MultiDeviceRecorder:
     """
-    Records from multiple microphones at once, keeping them perfectly synchronized.
+    Record from multiple microphones at once without restarting streams.
 
-    How it works:
-    - Opens one audio stream per microphone and keeps them running continuously
-    - Uses hardware timing (ADC times) to align all mics to the same starting point
-    - Gives you fixed-size audio chunks without messing up the timing differences
-      (which is crucial for TDOA calculations)
+    The class opens one sounddevice ``InputStream`` per microphone and feeds the
+    incoming blocks into per-channel queues. Reading a chunk waits until each
+    queue holds enough samples and then returns a `(chunk_size, num_mics)` array.
 
-    Note: This doesn't fix clock drift between devices, but by keeping streams open
-    and aligning them properly at the start, it keeps timing jitter very low compared
-    to starting/stopping streams all the time.
+    Because most consumer USB microphones run from independent clocks, this
+    recorder does **not** attempt to force hardware alignment. Instead, the raw
+    timing differences are preserved so they can be compensated with calibration
+    bias values during TDOA processing.
     """
 
     def __init__(
@@ -47,8 +46,6 @@ class MultiDeviceRecorder:
 
         self._buffers: List[deque[np.ndarray]] = [deque() for _ in range(4)]
         self._buffer_lengths: List[int] = [0, 0, 0, 0]
-        self._first_adc_times: List[Optional[float]] = [None, None, None, None]
-        self._initial_trim_samples: Optional[List[int]] = None
 
         self._lock = threading.Lock()
         self._data_available = threading.Condition(self._lock)
@@ -105,14 +102,6 @@ class MultiDeviceRecorder:
             if not self._running:
                 raise RuntimeError("Recorder is not running. Call start() first.")
 
-            # Wait for first adc times from all mics
-            self._wait_for_first_times_locked(timeout)
-
-            # Compute and apply initial trim once
-            if self._initial_trim_samples is None:
-                self._compute_initial_trim_locked()
-                self._apply_initial_trim_locked()
-
             # Wait until all buffers have enough samples for one chunk
             self._wait_for_min_samples_locked(self.chunk_size, timeout)
 
@@ -136,8 +125,6 @@ class MultiDeviceRecorder:
                 # We record status but we do not print to avoid callback overhead
                 pass
             with self._data_available:
-                if self._first_adc_times[ch_idx] is None:
-                    self._first_adc_times[ch_idx] = time_info.inputBufferAdcTime
                 # Append new data
                 chunk = np.asarray(indata, dtype=np.float32).copy().reshape(-1)
                 self._buffers[ch_idx].append(chunk)
@@ -148,38 +135,6 @@ class MultiDeviceRecorder:
                     self._buffer_lengths[ch_idx] -= dropped.size
                 self._data_available.notify_all()
         return _cb
-
-    def _wait_for_first_times_locked(self, timeout: Optional[float]) -> None:
-        if all(t is not None for t in self._first_adc_times):
-            return
-        remaining = None if timeout is None else timeout
-        while not all(t is not None for t in self._first_adc_times):
-            if not self._data_available.wait(timeout=remaining):
-                raise TimeoutError("Timed out waiting for initial ADC times")
-
-    def _compute_initial_trim_locked(self) -> None:
-        """Figure out how much to trim from each mic to align them."""
-        assert all(t is not None for t in self._first_adc_times)
-        # Use the latest-starting mic as our reference point
-        common_start = max(self._first_adc_times)  # seconds
-        trims = []
-        for t0 in self._first_adc_times:
-            # How much earlier this mic started (in samples)
-            delta_t = common_start - float(t0)
-            trims.append(int(round(delta_t * self.sample_rate)))
-        self._initial_trim_samples = trims
-
-    def _apply_initial_trim_locked(self) -> None:
-        assert self._initial_trim_samples is not None
-        # Ensure each buffer has at least trim samples, wait if necessary
-        max_trim = max(self._initial_trim_samples)
-        if max_trim > 0:
-            self._wait_for_min_samples_locked(max_trim, timeout=None)
-        # Perform trim
-        for ch, trim in enumerate(self._initial_trim_samples):
-            if trim <= 0:
-                continue
-            _ = self._popleft_samples_locked(ch, trim)
 
     def _wait_for_min_samples_locked(self, min_needed: int, timeout: Optional[float]) -> None:
         if min(self._buffer_lengths) >= min_needed:

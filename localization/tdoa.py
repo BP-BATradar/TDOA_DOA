@@ -8,7 +8,7 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
-from typing import List
+from typing import Dict, List, Mapping, Optional
 from config.config import SAMPLE_RATE, SPEED_OF_SOUND, USE_GCC_PHAT, CORRELATION_MAX_LAG, REFERENCE_MIC_INDEX, ARRAY_SIZE
 
 
@@ -16,12 +16,29 @@ class TDOACalculator:
     """Measures timing differences between microphones using cross-correlation."""
 
     def __init__(self, sample_rate: int = SAMPLE_RATE, reference_mic: int = REFERENCE_MIC_INDEX,
-                 use_gcc_phat: bool = USE_GCC_PHAT, max_lag_seconds: float = None):
+                 use_gcc_phat: bool = USE_GCC_PHAT, max_lag_seconds: float = None,
+                 calibration_bias_seconds: Optional[Mapping[int, float]] = None):
         """Set up TDOA calculator with audio settings."""
         self.sample_rate = sample_rate
         self.reference_mic = reference_mic
         self.use_gcc_phat = use_gcc_phat
         self.max_lag_seconds = max_lag_seconds  # For recordings that aren't perfectly synced
+        self.calibration_bias_seconds: Dict[int, float] = (
+            dict(calibration_bias_seconds) if calibration_bias_seconds is not None else {}
+        )
+
+    def set_calibration_bias(self, bias_seconds: Mapping[int, float]) -> None:
+        """
+        Provide per-microphone timing biases (seconds) relative to the reference mic.
+
+        Positive values indicate the microphone tends to lag and measured TDOAs
+        should be reduced by the provided amount.
+        """
+        self.calibration_bias_seconds = dict(bias_seconds)
+
+    def clear_calibration_bias(self) -> None:
+        """Remove any calibration bias corrections."""
+        self.calibration_bias_seconds = {}
     
     def gcc_phat(self, sig1: np.ndarray, sig2: np.ndarray) -> float:
         """Find time delay between two audio signals using cross-correlation with phase transform."""
@@ -86,7 +103,11 @@ class TDOACalculator:
 
         return time_delay
     
-    def calculate_tdoa(self, audio_signals: np.ndarray) -> np.ndarray:
+    def calculate_tdoa(
+        self,
+        audio_signals: np.ndarray,
+        bias_override: Optional[Mapping[int, float]] = None,
+    ) -> np.ndarray:
         """Find timing differences for all mics compared to reference mic."""
         num_mics = audio_signals.shape[1]
 
@@ -99,12 +120,16 @@ class TDOACalculator:
         # Compare each other mic to the reference
         tdoas = []
 
+        bias_map = dict(bias_override) if bias_override is not None else self.calibration_bias_seconds
+
         for i in range(num_mics):
             if i == self.reference_mic:
                 continue
 
             # Positive delay means this mic heard sound BEFORE reference mic
             time_delay = self.gcc_phat(audio_signals[:, i], ref_signal)
+            if bias_map:
+                time_delay -= bias_map.get(i, 0.0)
             tdoas.append(time_delay)
 
         return np.array(tdoas, dtype=float)

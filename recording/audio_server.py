@@ -6,7 +6,13 @@ import numpy as np
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config.config import CHUNK_DURATION, MIC_POSITIONS, REFERENCE_MIC_INDEX, SAMPLE_RATE
+from config.config import (
+    CHUNK_DURATION,
+    MIC_POSITIONS,
+    MIC_BIAS_SECONDS,
+    REFERENCE_MIC_INDEX,
+    SAMPLE_RATE,
+)
 from localization.doa import DOACalculator
 from localization.tdoa import TDOACalculator
 from recording.record4 import select_microphones
@@ -77,6 +83,15 @@ def main() -> None:
         sample_rate=SAMPLE_RATE,
         reference_mic=REFERENCE_MIC_INDEX,
     )
+    bias_by_index = {
+        idx: float(MIC_BIAS_SECONDS.get(label, 0.0))
+        for idx, label in enumerate(MIC_ORDER)
+    }
+    if any(abs(bias) > 1e-9 for bias in bias_by_index.values()):
+        print("\nApplying calibration bias (seconds) per microphone:")
+        for label, bias in zip(MIC_ORDER, bias_by_index.values()):
+            print(f"  {label:>12}: {bias:+.6f}")
+    tdoa_calculator.set_calibration_bias(bias_by_index)
     doa_calculator = DOACalculator(
         mic_positions=mic_positions_array,
         reference_mic=REFERENCE_MIC_INDEX,
@@ -94,7 +109,7 @@ def main() -> None:
     print("\nStarting continuous recording...")
     print("Press Ctrl+C to stop.\n")
 
-    # Start recorder that keeps all mic streams in sync
+    # Start recorder that keeps all mic streams running
     recorder = MultiDeviceRecorder(
         mic_indices=mic_indices,
         sample_rate=SAMPLE_RATE,
@@ -103,9 +118,9 @@ def main() -> None:
     )
     recorder.start()
 
-    # Do one test chunk to make sure everything is aligned properly
+    # Collect one chunk to ensure buffers are primed
     _ = recorder.read_chunk(timeout=5.0)
-    print("\nStreams running and initial alignment applied. Entering continuous mode...\n")
+    print("\nStreams are primed. Entering continuous capture...\n")
 
     chunk_counter = 0
 
