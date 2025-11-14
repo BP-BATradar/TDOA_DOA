@@ -4,13 +4,12 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import sounddevice as sd
 from scipy.io.wavfile import write
-from datetime import datetime
 import numpy as np
 from config.config import SAMPLE_RATE, CHUNK_DURATION
 from recording.multi_device_recorder import MultiDeviceRecorder
 
+# List all microphones available on the system.
 def list_microphones():
-    """Show all microphones available on your system."""
     print("=" * 70)
     print("Available microphones:")
     devices = sd.query_devices()
@@ -19,8 +18,8 @@ def list_microphones():
             print(f"[{i}] {device['name']} - Channels: {device['max_input_channels']}")
     print("=" * 70)
 
+# Let user pick which 4 microphones to use for recording.
 def select_microphones():
-    """Let user pick which 4 microphones to use for recording."""
     list_microphones()
 
     mic_indices = []
@@ -45,15 +44,11 @@ def select_microphones():
 
     return mic_indices, mic_names
 
+# Record a short audio clip from 4 separate microphones with open streams.
 def record_synchronized(mic_indices, duration=CHUNK_DURATION, sample_rate=SAMPLE_RATE, verbose=True):
-    """
-    Record a short audio clip from 4 separate microphones with open streams.
+    if len(mic_indices) != 4: # Exactly 4 microphones are required
+        raise ValueError("Exactly 4 microphones are required")
 
-    This keeps each microphone stream running continuously to avoid extra jitter.
-    Hardware clocks are not forced into alignment; any fixed offset between
-    microphones remains in the returned data so it can be corrected with bias
-    calibration later.
-    """
     if len(mic_indices) != 4:
         raise ValueError("Exactly 4 microphones are required")
 
@@ -94,30 +89,30 @@ def record_synchronized(mic_indices, duration=CHUNK_DURATION, sample_rate=SAMPLE
 
     return aligned_recordings
 
+# Save each microphone's audio to its own WAV file.
 def save_recordings(recordings, mic_names, sample_rate=SAMPLE_RATE):
-    """
-    Save each microphone's audio to its own WAV file.
+    if len(recordings) != 4: # Exactly 4 recordings are required
+        raise ValueError("Exactly 4 recordings are required")
 
-    Creates a timestamped folder and saves each recording with a descriptive name
-    showing which position and device it came from.
+    if len(mic_names) != 4: # Exactly 4 microphone names are required
+        raise ValueError("Exactly 4 microphone names are required")
 
-    Args:
-        recordings: List of 4 numpy arrays with the audio data
-        mic_names: List of 4 microphone device names
-        sample_rate: Audio sample rate in Hz
-    """
-    # Create unique timestamp for this recording session
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings")
-
-    # Make sure the recordings folder exists
-    os.makedirs(output_dir, exist_ok=True)
+    # Save to current directory (same as script location)
+    output_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     positions = ['bottom_left', 'bottom_right', 'top_left', 'top_right']
+    # Map positions to short filenames
+    filename_map = {
+        'bottom_left': 'BL.wav',
+        'bottom_right': 'BR.wav',
+        'top_left': 'TL.wav',
+        'top_right': 'TR.wav'
+    }
     filenames = []
 
+    # Save each recording to its own WAV file
     for idx, (recording, position, mic_name) in enumerate(zip(recordings, positions, mic_names)):
-        filename = f"mic_{position}_{timestamp}.wav"
+        filename = filename_map[position]
         filepath = os.path.join(output_dir, filename)
 
         # Convert floating-point audio to 16-bit integer format for WAV file
@@ -133,8 +128,8 @@ def save_recordings(recordings, mic_names, sample_rate=SAMPLE_RATE):
     
     return filenames
 
+# Record a synchronized audio clip from 4 microphones and save to files.
 def main():
-    """Record a synchronized audio clip from 4 microphones and save to files."""
     print("=" * 70)
     print("4-Microphone Synchronized Recording System")
     print("For TDOA-based Direction of Arrival")

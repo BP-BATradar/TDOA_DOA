@@ -1,20 +1,3 @@
-#!/usr/bin/env python3
-"""
-Test timing differences between microphones using pre-recorded audio.
-
-This script analyzes how sound arrives at different microphones by detecting
-when the sound starts in each recording. Perfect for testing your setup!
-
-Usage:
-    python3 test_tdoa.py BL.wav BR.wav TL.wav TR.wav
-
-What it does:
-- Loads 4 audio files (Bottom-Left, Bottom-Right, Top-Left, Top-Right order)
-- Finds exactly when sound starts in each recording
-- Shows which microphone heard the sound first/last
-- Calculates precise timing differences in microseconds
-"""
-
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,8 +8,8 @@ from scipy import signal
 from localization.tdoa import TDOACalculator
 from config.config import SPEED_OF_SOUND, SAMPLE_RATE
 
+# Load audio from a WAV file (handles different formats automatically)
 def read_wav(filename):
-    """Load audio from a WAV file (handles different formats automatically)"""
     with open(filename, 'rb') as f:
         f.read(4)  # RIFF
         f.read(4)  # file size
@@ -60,11 +43,9 @@ def read_wav(filename):
         
         return samples, sample_rate
 
+# Find when the main sound starts in an audio clip.
 def find_sound_onset(audio, sample_rate, threshold_percentile=95):
-    """
-    Find the onset of the main sound event in an audio signal.
-    Returns the sample index where significant sound begins.
-    """
+    
     # Calculate energy in sliding windows
     window_size = int(0.01 * sample_rate)  # 10ms windows
     hop_size = window_size // 2
@@ -101,13 +82,9 @@ def find_sound_onset(audio, sample_rate, threshold_percentile=95):
     
     return onset_sample
 
+# Find timing differences by detecting when sound starts in each microphone.
 def align_recordings(signals, sample_rate, reference_idx=0):
-    """
-    Find when sound starts in each recording and calculate timing differences.
-
-    Uses onset detection to find exactly when each microphone heard the sound,
-    then compares all of them to see which one heard it first.
-    """
+    
     print("\nFinding when sound starts in each recording...")
 
     # Detect when sound begins in each microphone
@@ -138,8 +115,8 @@ def align_recordings(signals, sample_rate, reference_idx=0):
 
     return tdoas_time
 
+# Change audio sample rate if needed (e.g., from 48kHz to 16kHz)
 def resample_audio(audio_data, original_sr, target_sr=SAMPLE_RATE):
-    """Change audio sample rate if needed (e.g., from 48kHz to 16kHz)"""
     if original_sr == target_sr:
         return audio_data  # Already at the right rate
 

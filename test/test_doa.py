@@ -1,11 +1,3 @@
-#!/usr/bin/env python3
-"""
-Test our direction-finding system with pre-recorded audio files.
-
-Load 4 WAV files (one per microphone) and calculate where the sound came from.
-Great for testing your microphone setup without needing to make noise!
-"""
-
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -15,11 +7,11 @@ import numpy as np
 import struct
 from pathlib import Path
 from localization.doa import DOACalculator
-from config.config import SAMPLE_RATE, MIC_POSITIONS, SPEED_OF_SOUND
+from config.config import SAMPLE_RATE, MIC_POSITIONS, MIC_ORDER, SPEED_OF_SOUND
 
 
+# Load audio from a WAV file (handles different formats automatically)
 def read_wav(filename):
-    """Load audio from a WAV file (handles different formats automatically)"""
     with open(filename, 'rb') as f:
         f.read(4)  # RIFF
         f.read(4)  # file size
@@ -53,13 +45,9 @@ def read_wav(filename):
         
         return samples, sample_rate
 
+# Find when the main sound starts in an audio clip.
 def find_sound_onset(audio, sample_rate, threshold_percentile=95):
-    """
-    Find when the main sound starts in an audio clip.
-
-    Looks for where the audio gets loud by analyzing energy in small time windows.
-    Returns the sample number where the interesting sound begins.
-    """
+    
     # Break audio into small 10ms chunks and measure how loud each one is
     window_size = int(0.01 * sample_rate)  # 10ms windows
     hop_size = window_size // 2  # Overlap windows by 50%
@@ -96,13 +84,8 @@ def find_sound_onset(audio, sample_rate, threshold_percentile=95):
 
     return onset_sample
 
+# Find timing differences by detecting when sound starts in each microphone.
 def calculate_tdoas_from_onsets(signals, sample_rate, reference_idx=0):
-    """
-    Find timing differences by detecting when sound starts in each microphone.
-
-    Instead of cross-correlation, this just finds when each mic first hears the sound
-    and calculates how much earlier/later each one was compared to the reference mic.
-    """
     # Find when sound starts in each microphone recording
     onsets = []
     for sig in signals:
@@ -126,9 +109,9 @@ def calculate_tdoas_from_onsets(signals, sample_rate, reference_idx=0):
 
     return tdoas_time
 
-
+# Test direction-finding with 4 pre-recorded audio files.
 def test_doa_from_files(audio_files: list):
-    """Test direction-finding with 4 pre-recorded audio files."""
+    
     # Need exactly 4 files in the right order
     if len(audio_files) != 4:
         print("Error: Need exactly 4 audio files")
@@ -156,12 +139,7 @@ def test_doa_from_files(audio_files: list):
         signals.append(sig)
 
     # Get where each microphone is positioned (from our config)
-    mic_positions = np.array([
-        MIC_POSITIONS['bottom_left'],
-        MIC_POSITIONS['bottom_right'],
-        MIC_POSITIONS['top_left'],
-        MIC_POSITIONS['top_right']
-    ])
+    mic_positions = np.array([MIC_POSITIONS[label] for label in MIC_ORDER])
     
     print("\nMicrophone Array Setup:")
     for name, pos in zip(positions, mic_positions):
@@ -204,18 +182,7 @@ def main():
     # Main function for test script
     parser = argparse.ArgumentParser(
         description="Test TDOA-based DOA calculation with pre-recorded audio files",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Example usage:
-  python test_doa.py mic_tl.wav mic_tr.wav mic_bl.wav mic_br.wav
-  
-Audio file requirements:
-  - 4 audio files in order: bottom-left, bottom-right, top-left, top-right
-  - 1 second duration
-  - 16 kHz sample rate (recommended)
-  - Mono (single channel)
-  - WAV, FLAC, or OGG format
-        """
+        formatter_class=argparse.RawDescriptionHelpFormatter
     )
     
     parser.add_argument(
