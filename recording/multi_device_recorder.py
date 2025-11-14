@@ -12,54 +12,42 @@ import sounddevice as sd
 from config.config import SAMPLE_RATE, CHUNK_DURATION
 
 
+# Record from multiple microphones at once without restarting streams.
 class MultiDeviceRecorder:
-    """
-    Record from multiple microphones at once without restarting streams.
-
-    The class opens one sounddevice ``InputStream`` per microphone and feeds the
-    incoming blocks into per-channel queues. Reading a chunk waits until each
-    queue holds enough samples and then returns a `(chunk_size, num_mics)` array.
-
-    Because most consumer USB microphones run from independent clocks, this
-    recorder does **not** attempt to force hardware alignment. Instead, the raw
-    timing differences are preserved so they can be compensated with calibration
-    bias values during TDOA processing.
-    """
-
+    # Set up the recorder with microphone indices, sample rate, chunk duration, blocksize, and max buffer chunks.
     def __init__(
         self,
-        mic_indices: List[int],
-        sample_rate: int = SAMPLE_RATE,
-        chunk_duration: float = CHUNK_DURATION,
-        blocksize: int = 256,
-        max_buffer_chunks: int = 10,
+        mic_indices: List[int], # Microphone indices
+        sample_rate: int = SAMPLE_RATE, 
+        chunk_duration: float = CHUNK_DURATION, 
+        blocksize: int = 256, 
+        max_buffer_chunks: int = 10, 
     ) -> None:
-        if len(mic_indices) != 4:
-            raise ValueError("Exactly 4 microphones are required")
+        if len(mic_indices) != 4: # Exactly 4 microphones are required
+            raise ValueError("Exactly 4 microphones are required") 
 
-        self.mic_indices = mic_indices
-        self.sample_rate = int(sample_rate)
-        self.chunk_duration = float(chunk_duration)
-        self.chunk_size = int(round(self.sample_rate * self.chunk_duration))
-        self.blocksize = int(blocksize)
-        self.max_buffer_samples = max(1, max_buffer_chunks) * self.chunk_size
+        self.mic_indices = mic_indices # Microphone indices
+        self.sample_rate = int(sample_rate) # Sample rate
+        self.chunk_duration = float(chunk_duration) # Chunk duration
+        self.chunk_size = int(round(self.sample_rate * self.chunk_duration)) # Chunk size
+        self.blocksize = int(blocksize) # Blocksize
+        self.max_buffer_samples = max(1, max_buffer_chunks) * self.chunk_size # Max buffer samples
 
-        self._buffers: List[deque[np.ndarray]] = [deque() for _ in range(4)]
-        self._buffer_lengths: List[int] = [0, 0, 0, 0]
+        self._buffers: List[deque[np.ndarray]] = [deque() for _ in range(4)] # Buffers
+        self._buffer_lengths: List[int] = [0, 0, 0, 0] # Buffer lengths
 
-        self._lock = threading.Lock()
-        self._data_available = threading.Condition(self._lock)
-        self._streams: List[sd.InputStream] = []
-        self._running = False
+        self._lock = threading.Lock() # Lock
+        self._data_available = threading.Condition(self._lock) # Data available
+        self._streams: List[sd.InputStream] = [] # Streams
+        self._running = False # Running
 
-    # -------------------------- Public API --------------------------
+    # Start recording from all 4 microphones.
     def start(self) -> None:
-        """Start recording from all 4 microphones."""
-        if self._running:
-            return
-        self._streams = []
-        for idx, dev in enumerate(self.mic_indices):
-            cb = self._make_callback(idx)
+        if self._running: # If already running
+            return # Return
+        self._streams = [] # Streams
+        for idx, dev in enumerate(self.mic_indices): # For each microphone
+            cb = self._make_callback(idx) # Callback
             stream = sd.InputStream(
                 device=dev,
                 channels=1,
@@ -70,14 +58,14 @@ class MultiDeviceRecorder:
             )
             self._streams.append(stream)
         for s in self._streams:
-            s.start()
+            s.start() # Start the stream
         self._running = True
 
+    # Stop recording and close all microphone streams.
     def stop(self) -> None:
-        """Stop recording and close all microphone streams."""
-        if not self._running:
-            return
-        for s in self._streams:
+        if not self._running: 
+            return # Return
+        for s in self._streams: 
             try:
                 s.stop()
                 s.close()
@@ -86,18 +74,10 @@ class MultiDeviceRecorder:
         self._streams = []
         self._running = False
 
+    # Read a chunk of audio data from all 4 microphones, perfectly aligned.
     def read_chunk(self, timeout: Optional[float] = None) -> np.ndarray:
-        """
-        Get a chunk of audio data from all 4 microphones, perfectly aligned.
-
-        What happens:
-        - Waits for all mics to start recording and get their timing info
-        - Trims the early-starting mics so they all begin at the same moment
-        - Returns audio chunks without using the sound content for alignment
-          (this preserves the natural timing differences needed for TDOA)
-
-        Returns: Array with shape (chunk_size, 4) - one column per microphone
-        """
+        if not self._running: # If not running
+            raise RuntimeError("Recorder is not running. Call start() first.") # Raise error
         with self._data_available:
             if not self._running:
                 raise RuntimeError("Recorder is not running. Call start() first.")
@@ -117,9 +97,9 @@ class MultiDeviceRecorder:
         block = np.column_stack(aligned)
         return block
 
-    # ----------------------- Internal helpers -----------------------
+    # Create a callback function for a specific microphone channel.
     def _make_callback(self, ch_idx: int):
-        """Create a callback function for a specific microphone channel."""
+    
         def _cb(indata, frames, time_info, status):
             if status:
                 # We record status but we do not print to avoid callback overhead
@@ -136,6 +116,7 @@ class MultiDeviceRecorder:
                 self._data_available.notify_all()
         return _cb
 
+    # Wait for minimum samples in the buffers.
     def _wait_for_min_samples_locked(self, min_needed: int, timeout: Optional[float]) -> None:
         if min(self._buffer_lengths) >= min_needed:
             return
@@ -144,12 +125,13 @@ class MultiDeviceRecorder:
             if not self._data_available.wait(timeout=remaining):
                 raise TimeoutError("Timed out waiting for audio data")
 
+    # Pop left samples from the buffer.
     def _popleft_samples_locked(self, ch: int, n: int) -> np.ndarray:
         out = np.empty(n, dtype=np.float32)
         write_idx = 0
         while write_idx < n:
             if not self._buffers[ch]:
-                # Should not happen due to waiting; fill zeros defensively
+                # Should not happen due to waiting --> fill with zeros defensively
                 remaining = n - write_idx
                 out[write_idx:] = 0.0
                 self._buffer_lengths[ch] -= 0
