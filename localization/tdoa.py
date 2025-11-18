@@ -149,11 +149,10 @@ class TDOACalculator:
             if i == self.reference_mic:
                 continue
 
-            # CRITICAL: gcc_phat(sig1, sig2) returns positive when sig1 LEADS sig2
-            # But we need positive TDOA when other mic is FARTHER (hears it LATER)
-            # So we negate to get the correct sign convention
+            # gcc_phat(sig1, sig2) returns positive lag when sig1 is delayed relative to sig2
+            # This matches what we want (positive TDOA when mic hears sound later than ref)
             time_delay, quality = self.gcc_phat(audio_signals[:, i], ref_signal)
-            time_delay = -time_delay
+            # time_delay = time_delay  # No negation needed
             if bias_map:
                 time_delay -= bias_map.get(i, 0.0)
             tdoas.append(time_delay)

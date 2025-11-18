@@ -38,7 +38,12 @@ class DOACalculator:
         b = range_differences          # Distance differences (positive = farther from source)
 
         # Solve using least squares (small 3x3 system)
-        direction_vector, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+        propagation_vector, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+        
+        # We want direction vector pointing TO the source
+        # The equation A*x=b solves for direction of propagation (away from source)
+        # So we negate it to get direction of arrival
+        direction_vector = -propagation_vector
 
         # Make sure direction vector is a unit vector
         norm = np.linalg.norm(direction_vector)
