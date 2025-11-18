@@ -32,8 +32,10 @@ class DOACalculator:
         other_positions = self.mic_positions[other_mics]
 
         # Set up math problem: find direction that explains the distance differences
+        # For a plane wave from direction d: TDOA_i = (r_i - r_ref) · d / c
+        # Therefore: range_diff = (r_i - r_ref) · d
         A = other_positions - ref_pos  # How other mics are positioned relative to reference
-        b = -range_differences         # How much sound arrived early/late
+        b = range_differences          # Distance differences (positive = farther from source)
 
         # Solve using least squares (small 3x3 system)
         direction_vector, _, _, _ = np.linalg.lstsq(A, b, rcond=None)

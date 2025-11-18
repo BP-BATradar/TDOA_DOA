@@ -8,9 +8,9 @@ CHUNK_SIZE = int(SAMPLE_RATE * CHUNK_DURATION)  # Total samples per chunk
 # Physics - how fast sound travels through air
 SPEED_OF_SOUND = 343.0  # meters per second (typical room temperature)
 
-# Microphone positions (square setup, 2 meters apart)
+# Microphone positions (square setup, 3 meters apart)
 # All mics are at ground level (z=0)
-ARRAY_SIZE = 2.0  # Distance between microphones in meters
+ARRAY_SIZE = 3.0  # Distance between microphones in meters
 MIC_POSITIONS = {
     'bottom_left': (0.0, 0.0, 0.0),
     'bottom_right': (ARRAY_SIZE, 0.0, 0.0),
@@ -28,7 +28,7 @@ MIC_ORDER = [
 
 # Processing settings
 REFERENCE_MIC_INDEX = 0  # Use bottom-left mic as our timing reference
-MAX_TDOA = ARRAY_SIZE * 2.828 / SPEED_OF_SOUND  # Max time delay (diagonal distance)
+MAX_TDOA = ARRAY_SIZE * 4.242 / SPEED_OF_SOUND  # Max time delay (diagonal distance)
 # 1m array: use 1.414
 # 2m array: use 2.828
 # 3m array: use 4.242

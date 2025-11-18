@@ -6,6 +6,7 @@ import numpy as np
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.config import (
+    ARRAY_SIZE,
     CHUNK_DURATION,
     MIC_ORDER,
     MIC_POSITIONS,
@@ -74,9 +75,17 @@ def main() -> None:
 
     # Set up calculators for timing differences, direction finding, and position
     mic_positions_array = build_mic_position_array(MIC_ORDER)
+    
+    # Enable bandpass filtering for better drone sound localization
+    print("\nTDOA Configuration:")
+    print("  Using bandpass filter: 200-4000 Hz (optimized for drone sounds)")
+    print("  Correlation quality monitoring: ENABLED")
+    
     tdoa_calculator = TDOACalculator(
         sample_rate=SAMPLE_RATE,
         reference_mic=REFERENCE_MIC_INDEX,
+        apply_bandpass=True,
+        bandpass_freq=(200, 4000),
     )
     bias_by_index = {
         idx: float(MIC_BIAS_SECONDS.get(label, 0.0))
@@ -104,8 +113,8 @@ def main() -> None:
             "Using 1.0s for synchronized processing."
         )
     
-    # Recording interval: 1 second of recording every 5 seconds
-    recording_interval = 5.0  # seconds between recordings
+    # Recording interval: 1 second of recording every 3 seconds
+    recording_interval = 3.0  # seconds between recordings
     
     num_samples = int(duration * SAMPLE_RATE)
 
@@ -146,6 +155,11 @@ def main() -> None:
 
             # Figure out timing differences between mics
             tdoas = tdoa_calculator.calculate_tdoa(audio_block)
+            
+            # Get correlation quality metrics
+            correlation_qualities = tdoa_calculator.get_correlation_quality()
+            is_reliable = tdoa_calculator.is_correlation_reliable(min_quality=2.5)
+            avg_quality = np.mean(correlation_qualities) if correlation_qualities else 0
 
             # Convert timing differences to direction
             direction_vector, azimuth_deg, _ = doa_calculator.calculate_direction(tdoas)
@@ -153,14 +167,27 @@ def main() -> None:
             # Calculate actual position using multilateration
             x, y, mlat_info = multilateration_calculator.calculate_position_2d(tdoas)
 
-            # Show results in real-time
+            # Calculate distance from array center
+            array_center_x = ARRAY_SIZE / 2.0
+            array_center_y = ARRAY_SIZE / 2.0
+            distance_from_center = np.sqrt((x - array_center_x)**2 + (y - array_center_y)**2)
+
+            # Show results in real-time with quality indicator
             print("-" * 80)
             print(
                 f"Chunk #{chunk_counter:04d} | {chunk_start.strftime('%Y-%m-%d %H:%M:%S')}"
             )
-            print(format_tdoa_output(tdoas))
-            print(format_doa_output(direction_vector, azimuth_deg))
-            print(format_multilateration_output(x, y, mlat_info))
+            
+            # Quality indicator
+            quality_icon = "✓" if is_reliable else "⚠"
+            print(f"  Quality: {quality_icon} {avg_quality:.1f} {'(RELIABLE)' if is_reliable else '(WEAK - results may be inaccurate)'}")
+            
+            print(f"  Azimuth: {azimuth_deg:6.2f}° | Distance: {distance_from_center:6.3f} m | Cost: {mlat_info['cost']:.4f}")
+            
+            # Show detailed quality if unreliable
+            if not is_reliable:
+                print(f"  Correlation per mic: {[f'{q:.1f}' for q in correlation_qualities]}")
+            
             sys.stdout.flush()
             
             # Wait before next recording

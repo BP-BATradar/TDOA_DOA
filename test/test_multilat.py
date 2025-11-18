@@ -6,6 +6,7 @@ import argparse
 import numpy as np
 import struct
 from pathlib import Path
+from localization.tdoa import TDOACalculator
 from localization.multilateration import MultilaterationCalculator
 from config.config import SAMPLE_RATE, MIC_POSITIONS, MIC_ORDER, SPEED_OF_SOUND
 
@@ -98,7 +99,7 @@ def calculate_tdoas_from_onsets(signals, sample_rate, reference_idx=0):
         if i == reference_idx:
             continue
         # How many samples earlier/later this mic heard the sound
-        # Negative means this mic heard it BEFORE the reference
+        # Positive means this mic heard it AFTER the reference (farther from source)
         tdoa = onset - ref_onset
         tdoas_samples.append(tdoa)
     
@@ -107,8 +108,23 @@ def calculate_tdoas_from_onsets(signals, sample_rate, reference_idx=0):
     
     return tdoas_time
 
+# Calculate TDOAs using cross-correlation (alternative to onset detection)
+def calculate_tdoas_from_correlation(signals, sample_rate, use_bandpass=False, reference_idx=0):
+    tdoa_calc = TDOACalculator(
+        sample_rate=sample_rate,
+        reference_mic=reference_idx,
+        apply_bandpass=use_bandpass,
+        bandpass_freq=(200, 4000)
+    )
+    
+    audio_block = np.column_stack(signals)
+    tdoas = tdoa_calc.calculate_tdoa(audio_block)
+    
+    return tdoas, tdoa_calc.get_correlation_quality()
+
 # Test multilateration with 4 pre-recorded audio files.
-def test_multilateration_from_files(audio_files: list, verbose: bool = False):
+def test_multilateration_from_files(audio_files: list, verbose: bool = False, 
+                                   use_correlation: bool = False, use_bandpass: bool = False):
     # Need exactly 4 files in the right order
     if len(audio_files) != 4:
         print("Error: Need exactly 4 audio files")
@@ -147,10 +163,28 @@ def test_multilateration_from_files(audio_files: list, verbose: bool = False):
         for name, pos in zip(positions, mic_positions):
             print(f"  {name}: ({pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}) m")
     
-    # Find timing differences using onset detection
+    # Find timing differences using onset detection or correlation
     if verbose:
         print("\nFinding timing differences...")
-    tdoas = calculate_tdoas_from_onsets(signals, original_sr, reference_idx=0)
+        if use_correlation:
+            print("  Method: Cross-correlation (GCC-PHAT)")
+            if use_bandpass:
+                print("  Bandpass filter: ENABLED (200-4000 Hz)")
+        else:
+            print("  Method: Onset detection")
+    
+    if use_correlation:
+        tdoas, qualities = calculate_tdoas_from_correlation(signals, original_sr, 
+                                                            use_bandpass=use_bandpass, 
+                                                            reference_idx=0)
+        if verbose:
+            avg_quality = np.mean(qualities)
+            print(f"\n  Correlation Quality: {avg_quality:.2f} {'(GOOD)' if avg_quality >= 2.5 else '(POOR)'}")
+            for i, q in enumerate(qualities):
+                mic_names = ["Bottom-Right", "Top-Left", "Top-Right"]
+                print(f"    {mic_names[i]:>12}: {q:.2f}")
+    else:
+        tdoas = calculate_tdoas_from_onsets(signals, original_sr, reference_idx=0)
     
     if verbose:
         print(f"\n  Timing Results (compared to Bottom-Left mic):")
@@ -243,6 +277,18 @@ def main():
         help='Print detailed intermediate results'
     )
     
+    parser.add_argument(
+        '--correlation', '-c',
+        action='store_true',
+        help='Use cross-correlation instead of onset detection'
+    )
+    
+    parser.add_argument(
+        '--bandpass', '-b',
+        action='store_true',
+        help='Apply bandpass filter (200-4000 Hz) - useful for drone sounds'
+    )
+    
     args = parser.parse_args()
     
     # Validate files exist
@@ -252,7 +298,9 @@ def main():
             sys.exit(1)
     
     # Run test
-    test_multilateration_from_files(args.audio_files, verbose=args.verbose)
+    test_multilateration_from_files(args.audio_files, verbose=args.verbose,
+                                   use_correlation=args.correlation,
+                                   use_bandpass=args.bandpass)
 
 
 if __name__ == "__main__":
