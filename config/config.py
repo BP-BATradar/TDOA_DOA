@@ -28,10 +28,8 @@ MIC_ORDER = [
 
 # Processing settings
 REFERENCE_MIC_INDEX = 0  # Use bottom-left mic as our timing reference
-MAX_TDOA = ARRAY_SIZE * 4.242 / SPEED_OF_SOUND  # Max time delay (diagonal distance)
-# 1m array: use 1.414
-# 2m array: use 2.828
-# 3m array: use 4.242
+MAX_TDOA = ARRAY_SIZE * 1.4142 / SPEED_OF_SOUND  # Max time delay (diagonal distance)
+# 1.4142 is sqrt(2), max distance in a square is the diagonal
 
 # Cross-correlation settings - helps us find timing differences reliably
 USE_GCC_PHAT = True  # Phase transform makes correlation more robust to noise

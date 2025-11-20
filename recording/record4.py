@@ -7,6 +7,7 @@ from scipy.io.wavfile import write
 import numpy as np
 from config.config import SAMPLE_RATE, CHUNK_DURATION
 from recording.multi_device_recorder import MultiDeviceRecorder
+from recording.record4_config import select_and_map_microphones
 
 # List all microphones available on the system.
 def list_microphones():
@@ -135,8 +136,8 @@ def main():
     print("For TDOA-based Direction of Arrival")
     print("=" * 70)
 
-    # Select microphones
-    mic_indices, mic_names = select_microphones()
+    # Select microphones (automatically mapped if calibration exists)
+    mic_indices, mic_names = select_and_map_microphones()
     
     print("\n" + "=" * 70)
     print("Selected microphones:")

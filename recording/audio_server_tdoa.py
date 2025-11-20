@@ -6,7 +6,6 @@ import numpy as np
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.config import (
-    ARRAY_SIZE,
     CHUNK_DURATION,
     MIC_ORDER,
     MIC_POSITIONS,
@@ -14,22 +13,14 @@ from config.config import (
     REFERENCE_MIC_INDEX,
     SAMPLE_RATE,
 )
-from localization.doa import DOACalculator
 from localization.tdoa import TDOACalculator
-from localization.multilateration import MultilaterationCalculator
-from recording.record4 import select_microphones
+from localization.tdoa_factory import create_tdoa_calculator
+from recording.record4_config import select_and_map_microphones
 from recording.multi_device_recorder import MultiDeviceRecorder
 
 REFERENCE_LABEL = MIC_ORDER[REFERENCE_MIC_INDEX]  # Which mic we use as timing reference
 TDOA_LABELS = [label for idx, label in enumerate(MIC_ORDER) if idx != REFERENCE_MIC_INDEX] # TDOA labels
-
-# Build microphone position array from order.
-def build_mic_position_array(order: list[str]) -> np.ndarray:
-    try:
-        positions = [MIC_POSITIONS[label] for label in order] # Get microphone positions in the right order from config
-    except KeyError as exc:
-        raise KeyError(f"Missing microphone position for: {exc.args[0]}") from exc # Missing microphone position
-    return np.asarray(positions, dtype=float) # Return microphone position array
+TDOA_MODE = 'standard'  # Change to 'enhanced' or 'drone' for enhanced TDOA
 
 # Print microphone selection.
 def print_microphone_selection(mic_indices: list[int], mic_names: list[str]) -> None:
@@ -45,47 +36,31 @@ def format_tdoa_output(tdoas: np.ndarray) -> str:
         lines.append(f"  {label:>12}: {tdoa:+.6f} s  ({tdoa * 1e6:+8.2f} µs)") # Format TDOA output
     return "\n".join(lines) # Return formatted TDOA output
 
-# Make direction results look nice and easy to understand.
-def format_doa_output(direction_vector: np.ndarray, azimuth_deg: float) -> str:
-    x, y, z = direction_vector 
-    return (
-        "Direction of Arrival (DOA):\n" # Return formatted DOA output
-        f"  Azimuth: {azimuth_deg:6.2f}°\n" # Format azimuth
-        f"  Direction vector: [x={x:+.4f}, y={y:+.4f}, z={z:+.4f}]" # Format direction vector
-    )
-
-# Make position results look nice and easy to understand.
-def format_multilateration_output(x: float, y: float, info: dict) -> str:
-    lines = ["Sound Source Position (Multilateration):"] # Return formatted multilateration output
-    lines.append(f"  X: {x:7.3f} m") # Format x
-    lines.append(f"  Y: {y:7.3f} m") # Format y
-    lines.append(f"  Optimization cost: {info['cost']:.6f}") # Format optimization cost
-    lines.append(f"  Success: {info['success']}") # Format success
-    return "\n".join(lines)
-
 # Main function for the audio server.
 def main() -> None:
     print("=" * 80)
-    print("Real-Time TDOA/DOA/Multilateration Audio Server")
+    print("Real-Time TDOA Audio Server")
     print("=" * 80)
 
-    # User picks which microphones to use
-    mic_indices, mic_names = select_microphones()
+    # User picks which microphones to use (automatically mapped if calibration exists)
+    mic_indices, mic_names = select_and_map_microphones()
     print_microphone_selection(mic_indices, mic_names)
 
-    # Set up calculators for timing differences, direction finding, and position
-    mic_positions_array = build_mic_position_array(MIC_ORDER)
-    
     # Enable bandpass filtering for better drone sound localization
     print("\nTDOA Configuration:")
-    print("  Using bandpass filter: 200-4000 Hz (optimized for drone sounds)")
+    print(f"  Mode: {TDOA_MODE.upper()}")
+    if TDOA_MODE.lower() in ('standard', 'enhanced', 'drone', 'drone_enhanced'):
+        print(f"  Using enhanced multi-band analysis" if TDOA_MODE.lower() in ('enhanced', 'drone', 'drone_enhanced') else "  Using standard GCC-PHAT")
+    print("  Bandpass filter: 200-4000 Hz (optimized for drone sounds)")
     print("  Correlation quality monitoring: ENABLED")
     
-    tdoa_calculator = TDOACalculator(
+    tdoa_calculator = create_tdoa_calculator(
+        mode=TDOA_MODE,
         sample_rate=SAMPLE_RATE,
         reference_mic=REFERENCE_MIC_INDEX,
         apply_bandpass=True,
         bandpass_freq=(200, 4000),
+        drone_mode=True
     )
     bias_by_index = {
         idx: float(MIC_BIAS_SECONDS.get(label, 0.0))
@@ -96,14 +71,6 @@ def main() -> None:
         for label, bias in zip(MIC_ORDER, bias_by_index.values()):
             print(f"  {label:>12}: {bias:+.6f}")
     tdoa_calculator.set_calibration_bias(bias_by_index)
-    doa_calculator = DOACalculator(
-        mic_positions=mic_positions_array,
-        reference_mic=REFERENCE_MIC_INDEX,
-    )
-    multilateration_calculator = MultilaterationCalculator(
-        mic_positions=mic_positions_array,
-        reference_mic=REFERENCE_MIC_INDEX,
-    )
 
     # Make sure we're using 1-second chunks for best results
     duration = 1.0
@@ -161,17 +128,6 @@ def main() -> None:
             is_reliable = tdoa_calculator.is_correlation_reliable(min_quality=2.5)
             avg_quality = np.mean(correlation_qualities) if correlation_qualities else 0
 
-            # Convert timing differences to direction
-            direction_vector, azimuth_deg, _ = doa_calculator.calculate_direction(tdoas)
-            
-            # Calculate actual position using multilateration
-            x, y, mlat_info = multilateration_calculator.calculate_position_2d(tdoas)
-
-            # Calculate distance from array center
-            array_center_x = ARRAY_SIZE / 2.0
-            array_center_y = ARRAY_SIZE / 2.0
-            distance_from_center = np.sqrt((x - array_center_x)**2 + (y - array_center_y)**2)
-
             # Show results in real-time with quality indicator
             print("-" * 80)
             print(
@@ -182,7 +138,7 @@ def main() -> None:
             quality_icon = "✓" if is_reliable else "⚠"
             print(f"  Quality: {quality_icon} {avg_quality:.1f} {'(RELIABLE)' if is_reliable else '(WEAK - results may be inaccurate)'}")
             
-            print(f"  Azimuth: {azimuth_deg:6.2f}° | Distance: {distance_from_center:6.3f} m | Cost: {mlat_info['cost']:.4f}")
+            print(format_tdoa_output(tdoas))
             
             # Show detailed quality if unreliable
             if not is_reliable:

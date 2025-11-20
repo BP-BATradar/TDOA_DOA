@@ -8,7 +8,14 @@ import struct
 from pathlib import Path
 from localization.tdoa import TDOACalculator
 from localization.multilateration import MultilaterationCalculator
-from config.config import SAMPLE_RATE, MIC_POSITIONS, MIC_ORDER, SPEED_OF_SOUND
+from localization.doa import DOACalculator
+from config.config import (
+    SAMPLE_RATE,
+    MIC_POSITIONS,
+    MIC_ORDER,
+    SPEED_OF_SOUND,
+    REFERENCE_MIC_INDEX,
+)
 
 # Load audio from a WAV file (handles different formats automatically)
 def read_wav(filename):
@@ -157,6 +164,7 @@ def test_multilateration_from_files(audio_files: list, verbose: bool = False,
     
     # Get where each microphone is positioned (from our config)
     mic_positions = np.array([MIC_POSITIONS[label] for label in MIC_ORDER])
+    doa_calc = DOACalculator(mic_positions=mic_positions, reference_mic=REFERENCE_MIC_INDEX)
     
     if verbose:
         print("\nMicrophone Array Setup:")
@@ -191,6 +199,13 @@ def test_multilateration_from_files(audio_files: list, verbose: bool = False,
         print(f"    Bottom-Right: {tdoas[0]*1e6:8.2f} μs ({tdoas[0]*SPEED_OF_SOUND:.4f} m)")
         print(f"    Top-Left:     {tdoas[1]*1e6:8.2f} μs ({tdoas[1]*SPEED_OF_SOUND:.4f} m)")
         print(f"    Top-Right:    {tdoas[2]*1e6:8.2f} μs ({tdoas[2]*SPEED_OF_SOUND:.4f} m)")
+
+    direction_vector, doa_azimuth_deg, doa_elevation_deg = doa_calc.calculate_direction(tdoas)
+    if verbose:
+        print("\nDirection of Arrival (DOA):")
+        print(f"  Azimuth:   {doa_azimuth_deg:7.2f}°")
+        print(f"  Elevation: {doa_elevation_deg:7.2f}°")
+        print(f"  Vector:    [{direction_vector[0]:+.4f}, {direction_vector[1]:+.4f}, {direction_vector[2]:+.4f}]")
     
     # Set up the multilateration calculator with our microphone positions
     multilat_calc = MultilaterationCalculator(mic_positions=mic_positions)
@@ -198,7 +213,11 @@ def test_multilateration_from_files(audio_files: list, verbose: bool = False,
     # Calculate actual position coordinates
     if verbose:
         print("\nCalculating sound source position...")
-    x, y, info = multilat_calc.calculate_position_2d(tdoas)
+    x, y, info = multilat_calc.calculate_position_2d(
+        tdoas,
+        doa_azimuth_deg=doa_azimuth_deg,
+        enforce_inside=True,
+    )
     
     # Optional detailed results
     if verbose:
