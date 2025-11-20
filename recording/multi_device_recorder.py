@@ -41,25 +41,74 @@ class MultiDeviceRecorder:
         self._streams: List[sd.InputStream] = [] # Streams
         self._running = False # Running
 
-    # Start recording from all 4 microphones.
+    # Start recording from all microphones, handling shared devices efficiently.
     def start(self) -> None:
         if self._running: # If already running
             return # Return
+        
         self._streams = [] # Streams
-        for idx, dev in enumerate(self.mic_indices): # For each microphone
-            cb = self._make_callback(idx) # Callback
-            stream = sd.InputStream(
-                device=dev,
-                channels=1,
-                samplerate=self.sample_rate,
-                callback=cb,
-                blocksize=self.blocksize,
-                dtype="float32",
-            )
-            self._streams.append(stream)
-        for s in self._streams:
-            s.start() # Start the stream
         self._running = True
+        
+        # Group indices by device to identify multi-channel devices
+        device_map = {} # device_index -> list of logical_indices
+        for logical_idx, device_idx in enumerate(self.mic_indices):
+            if device_idx not in device_map:
+                device_map[device_idx] = []
+            device_map[device_idx].append(logical_idx)
+            
+        # Create one stream per physical device
+        for device_idx, logical_indices in device_map.items():
+            channels = len(logical_indices)
+            # We assume if a device is selected N times, we want the first N channels
+            # mapped to those selections in order.
+            
+            cb = self._make_multichannel_callback(logical_indices)
+            
+            try:
+                stream = sd.InputStream(
+                    device=device_idx,
+                    channels=channels,
+                    samplerate=self.sample_rate,
+                    callback=cb,
+                    blocksize=self.blocksize,
+                    dtype="float32",
+                )
+                self._streams.append(stream)
+                stream.start()
+            except Exception as e:
+                print(f"Error starting stream for device {device_idx}: {e}")
+                self._running = False
+                self.stop()
+                raise
+
+    # Create a callback that distributes multi-channel data to the correct buffers
+    def _make_multichannel_callback(self, logical_indices: List[int]):
+        def _cb(indata, frames, time_info, status):
+            if status:
+                pass
+            
+            with self._data_available:
+                # indata is (frames, channels)
+                for channel_idx, logical_idx in enumerate(logical_indices):
+                    # Extract specific channel data
+                    if indata.ndim == 2:
+                        chunk = indata[:, channel_idx]
+                    else:
+                        chunk = indata # Mono case
+                        
+                    # Flatten and copy
+                    chunk = np.asarray(chunk, dtype=np.float32).copy().reshape(-1)
+                    
+                    self._buffers[logical_idx].append(chunk)
+                    self._buffer_lengths[logical_idx] += chunk.size
+                    
+                    # Drop old data
+                    while self._buffer_lengths[logical_idx] > self.max_buffer_samples:
+                        dropped = self._buffers[logical_idx].popleft()
+                        self._buffer_lengths[logical_idx] -= dropped.size
+                
+                self._data_available.notify_all()
+        return _cb
 
     # Stop recording and close all microphone streams.
     def stop(self) -> None:
