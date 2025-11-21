@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import numpy as np
+import sounddevice as sd
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.config import SAMPLE_RATE, CHUNK_DURATION
@@ -14,6 +15,29 @@ MIC_MAPPING_FILE = os.path.join(
 )
 
 EXPECTED_POSITION_ORDER = ['bottom_left', 'bottom_right', 'top_left', 'top_right']
+
+MIC_PORT_MAPPING = {
+    'bottom_left': 'platform-xhci-hcd.0-usb-0:1:1.0',
+    'top_left': 'platform-xhci-hcd.1-usb-0:1:1.0',
+    'top_right': 'platform-xhci-hcd.0-usb-0:2:1.0',
+    'bottom_right': 'platform-xhci-hcd.1-usb-0:2:1.0',
+}
+
+def find_device_by_port(port_name: str) -> tuple[int, str]:
+    devices = sd.query_devices()
+    
+    for idx, device in enumerate(devices):
+        if device['max_input_channels'] == 0:
+            continue
+        device_name = device.get('name', '')
+        if port_name in device_name:
+            return idx, device_name
+    
+    error_msg = f"Device with port '{port_name}' not found.\nAvailable input devices:\n"
+    for idx, device in enumerate(devices):
+        if device['max_input_channels'] > 0:
+            error_msg += f"  [{idx}] {device.get('name', 'Unknown')}\n"
+    raise ValueError(error_msg)
 
 def record_calibration_clap(mic_indices, duration=2.0, sample_rate=SAMPLE_RATE):
     print("\n" + "=" * 70)
@@ -164,58 +188,25 @@ def get_mapped_mic_names(mic_indices, mic_names):
     return mapped_names
 
 def select_and_map_microphones():
-    mapping_data = load_mic_mapping()
-    
-    if mapping_data is None:
-        print("=" * 70)
-        print("NO MICROPHONE MAPPING FOUND")
-        print("=" * 70)
-        print("You need to run calibration first to identify microphone positions.")
-        print("Run: python recording/record4_config.py")
-        print("=" * 70)
-        response = input("\nWould you like to run calibration now? (y/n): ")
-        if response.lower() == 'y':
-            initialize_microphone_mapping()
-            mapping_data = load_mic_mapping()
-        else:
-            print("Using manual microphone selection without mapping...")
-            return select_microphones()
-    
-    position_to_physical = mapping_data.get('position_to_physical', {})
-    mapping = mapping_data.get('mapping', {})
-    
-    if not position_to_physical or not mapping:
-        print("Warning: Invalid mapping data. Using manual selection...")
-        return select_microphones()
-    
-    import sounddevice as sd
-    
     print("=" * 70)
-    print("AUTOMATIC MICROPHONE SELECTION")
+    print("AUTOMATIC MICROPHONE SELECTION BY USB PORT")
     print("=" * 70)
-    print("Using saved microphone mapping:")
+    print("Using hardcoded USB port mapping:")
     
     mapped_indices = []
     mapped_names = []
     
     for position in EXPECTED_POSITION_ORDER:
-        physical_idx = position_to_physical[position]
-        device_info = mapping.get(str(physical_idx)) or mapping.get(physical_idx) or {}
-        device_name = device_info.get('device_name', f'Device {physical_idx}')
-        
+        port_name = MIC_PORT_MAPPING[position]
         try:
-            device = sd.query_devices(physical_idx)
-            if device['max_input_channels'] == 0:
-                print(f"Warning: Device {physical_idx} ({device_name}) cannot record.")
-                print("Falling back to manual selection...")
-                return select_microphones()
-            mapped_indices.append(physical_idx)
-            mapped_names.append(device['name'])
-            print(f"  {position:>12}: [{physical_idx}] {device['name']}")
-        except (sd.PortAudioError, IndexError):
-            print(f"Warning: Device {physical_idx} ({device_name}) not found.")
-            print("Falling back to manual selection...")
-            return select_microphones()
+            device_idx, device_name = find_device_by_port(port_name)
+            mapped_indices.append(device_idx)
+            mapped_names.append(device_name)
+            print(f"  {position:>12}: [{device_idx}] {device_name}")
+            print(f"              Port: {port_name}")
+        except ValueError as e:
+            print(f"Error: {e}")
+            raise
     
     print("=" * 70)
     
@@ -231,7 +222,7 @@ def initialize_microphone_mapping():
     print("The system will analyze TDOA to determine the arrival order.")
     print("=" * 70)
     
-    mic_indices, mic_names = select_microphones()
+    mic_indices, mic_names = select_and_map_microphones()
     
     print("\n" + "=" * 70)
     print("Selected microphones:")
