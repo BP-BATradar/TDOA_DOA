@@ -27,7 +27,6 @@ class EnhancedTDOACalculator:
         
         if drone_mode:
             self.frequency_bands = [
-                (150, 300, 0.3),
                 (300, 600, 0.5),
                 (600, 1200, 1.0),
                 (1200, 2400, 0.8),
@@ -43,17 +42,26 @@ class EnhancedTDOACalculator:
         self.calibration_bias_seconds = {}
     
     def preprocess_for_drone(self, sig: np.ndarray) -> np.ndarray:
+        # 1. High-pass filter (300Hz cutoff, 4th order Butterworth)
+        # This removes wind buffeting and low-end prop wash
+        nyquist = self.sample_rate / 2
+        hp_cutoff_norm = 300.0 / nyquist
+        sos_highpass = scipy_signal.butter(4, hp_cutoff_norm, btype='highpass', output='sos')
+        # Use sosfiltfilt for zero-phase filtering to avoid phase distortion
+        sig = scipy_signal.sosfiltfilt(sos_highpass, sig)
+
         sig_detrended = sig - np.mean(sig)
         
         window = scipy_signal.windows.tukey(len(sig), alpha=0.1)
         sig_windowed = sig_detrended * window
         
+        # Notch filters
         sos_notch_50 = scipy_signal.butter(4, [48/(self.sample_rate/2), 52/(self.sample_rate/2)], btype='bandstop', output='sos')
-        sig_filtered = scipy_signal.sosfilt(sos_notch_50, sig_windowed)
+        sig_filtered = scipy_signal.sosfiltfilt(sos_notch_50, sig_windowed)
         
         if self.sample_rate >= 120:
             sos_notch_60 = scipy_signal.butter(4, [58/(self.sample_rate/2), 62/(self.sample_rate/2)], btype='bandstop', output='sos')
-            sig_filtered = scipy_signal.sosfilt(sos_notch_60, sig_filtered)
+            sig_filtered = scipy_signal.sosfiltfilt(sos_notch_60, sig_filtered)
         
         return sig_filtered
     
@@ -69,7 +77,8 @@ class EnhancedTDOACalculator:
             return sig
         
         sos = scipy_signal.butter(4, [low, high], btype='band', output='sos')
-        filtered = scipy_signal.sosfilt(sos, sig)
+        # Use sosfiltfilt
+        filtered = scipy_signal.sosfiltfilt(sos, sig)
         return filtered
     
     def estimate_snr(self, sig: np.ndarray, noise_percentile: float = 20) -> float:
@@ -107,7 +116,11 @@ class EnhancedTDOACalculator:
             if avg_snr < 5.0:
                 continue
             
-            tdoa, quality = self._gcc_phat_single(sig1_band, sig2_band)
+            # Pass band limits to avoid whitening out-of-band noise
+            tdoa, quality = EnhancedTDOACalculator.compute_gcc_phat_tdoa(
+                sig1_band, sig2_band, self.sample_rate, 
+                band_limits=(lowcut, highcut)
+            )
             
             adaptive_weight = band_weight * (1.0 + avg_snr / 20.0) * (quality / 10.0)
             adaptive_weight = max(0.0, adaptive_weight)
@@ -145,6 +158,21 @@ class EnhancedTDOACalculator:
         return final_tdoa, final_quality, band_results
     
     def _gcc_phat_single(self, sig1: np.ndarray, sig2: np.ndarray) -> Tuple[float, float]:
+        return EnhancedTDOACalculator.compute_gcc_phat_tdoa(sig1, sig2, self.sample_rate, self.max_lag_seconds)
+
+    @staticmethod
+    def estimate_tdoa(signal_a: np.ndarray, signal_b: np.ndarray, fs: int) -> float:
+        """
+        Main function to estimate TDOA between two signals.
+        Returns time delay in seconds.
+        """
+        tdoa, _ = EnhancedTDOACalculator.compute_gcc_phat_tdoa(signal_a, signal_b, fs)
+        return tdoa
+
+    @staticmethod
+    def compute_gcc_phat_tdoa(sig1: np.ndarray, sig2: np.ndarray, fs: int, 
+                              max_lag_seconds: float = None,
+                              band_limits: Optional[Tuple[float, float]] = None) -> Tuple[float, float]:
         n = len(sig1) + len(sig2) - 1
         n_fft = 1 << int(np.ceil(np.log2(n)))
         
@@ -153,15 +181,34 @@ class EnhancedTDOACalculator:
         
         cross_spectrum = fft1 * np.conj(fft2)
         
-        if self.use_gcc_phat:
+        # GCC-PHAT: Normalize by magnitude
+        # If band_limits provided, only normalize/keep within band to avoid boosting stopband noise
+        if band_limits is not None:
+            low, high = band_limits
+            freqs = np.fft.fftfreq(n_fft, d=1.0/fs)
+            abs_freqs = np.abs(freqs)
+            
+            # Create mask
+            mask = (abs_freqs >= low) & (abs_freqs <= high)
+            
+            # Zero out stopband
+            cross_spectrum[~mask] = 0
+            
+            # Whiten passband
+            # Avoid division by zero or very small numbers
+            mag = np.abs(cross_spectrum[mask])
+            cross_spectrum[mask] = cross_spectrum[mask] / (mag + 1e-10)
+            
+        else:
             cross_spectrum = cross_spectrum / (np.abs(cross_spectrum) + 1e-10)
         
         correlation = np.fft.ifft(cross_spectrum).real
         
-        if self.max_lag_seconds is not None:
-            max_lag_samples = int(self.max_lag_seconds * self.sample_rate)
+        if max_lag_seconds is not None:
+            max_lag_samples = int(max_lag_seconds * fs)
         else:
-            max_lag_samples = int(MAX_TDOA * self.sample_rate * 1.5)
+            max_lag_samples = int(MAX_TDOA * fs * 1.5)
+        
         max_lag = min(max_lag_samples, len(correlation) // 2)
         
         correlation = np.fft.fftshift(correlation)
@@ -171,6 +218,9 @@ class EnhancedTDOACalculator:
         search_end = min(len(correlation), center + max_lag)
         search_region = correlation[search_start:search_end]
         
+        if len(search_region) == 0:
+            return 0.0, 0.0
+
         peak_idx = int(np.argmax(search_region))
         lag_samples = peak_idx + search_start - center
         
@@ -178,6 +228,7 @@ class EnhancedTDOACalculator:
         mean_value = np.mean(np.abs(search_region))
         correlation_quality = peak_value / (mean_value + 1e-10) if mean_value > 0 else 0
         
+        # Parabolic Interpolation for sub-sample precision
         if 1 <= peak_idx < (len(search_region) - 1):
             y0 = search_region[peak_idx - 1]
             y1 = search_region[peak_idx]
@@ -185,9 +236,11 @@ class EnhancedTDOACalculator:
             denom = (y0 - 2 * y1 + y2)
             if abs(denom) > 1e-12:
                 delta = 0.5 * (y0 - y2) / denom
-                lag_samples = lag_samples + delta
+                # Limit delta to [-1, 1] to avoid wild jumps
+                if -1.0 <= delta <= 1.0:
+                    lag_samples = lag_samples + delta
         
-        time_delay = lag_samples / self.sample_rate
+        time_delay = lag_samples / fs
         
         return time_delay, correlation_quality
     

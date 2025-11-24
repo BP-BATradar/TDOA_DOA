@@ -16,11 +16,14 @@ from config.config import (
 from localization.doa import DOACalculator
 from localization.tdoa import TDOACalculator
 from localization.tdoa_factory import create_tdoa_calculator
-from recording.record4_config import select_and_map_microphones
+from recording.record4_config import (
+    select_and_map_microphones,
+    ensure_mic_configuration,
+)
 from recording.multi_device_recorder import MultiDeviceRecorder
 
 REFERENCE_LABEL = MIC_ORDER[REFERENCE_MIC_INDEX]  # Which mic we use as timing reference
-TDOA_MODE = 'standard'  # Change to 'enhanced' or 'drone' for enhanced TDOA
+TDOA_MODE = 'drone'  # Using enhanced TDOA optimized for drone sound localization
 
 # Build microphone position array from order.
 def build_mic_position_array(order: list[str]) -> np.ndarray:
@@ -36,6 +39,17 @@ def print_microphone_selection(mic_indices: list[int], mic_names: list[str]) -> 
     for label, device_idx, device_name in zip(MIC_ORDER, mic_indices, mic_names):
         role = "(reference)" if label == REFERENCE_LABEL else "" # Role is reference if the label is the reference label
         print(f"  {label:>12}: [{device_idx}] {device_name} {role}") # Print microphone selection
+
+
+def refresh_mic_configuration(mic_indices, mic_names):
+    updated_indices, updated_names, changed = ensure_mic_configuration(
+        mic_indices,
+        mic_names,
+    )
+    if changed:
+        print("\nDetected microphone configuration change. Updated selection:")
+        print_microphone_selection(updated_indices, updated_names)
+    return updated_indices, updated_names
 
 # Make direction results look nice and easy to understand.
 def format_doa_output(direction_vector: np.ndarray, azimuth_deg: float) -> str:
@@ -109,6 +123,7 @@ def main() -> None:
 
     try:
         while True:
+            mic_indices, mic_names = refresh_mic_configuration(mic_indices, mic_names)
             chunk_counter += 1
             chunk_start = datetime.now()
             

@@ -3,11 +3,13 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import threading
+import time
 from collections import deque
 from typing import List, Optional
 
 import numpy as np
 import sounddevice as sd
+from scipy import signal
 
 from config.config import SAMPLE_RATE, CHUNK_DURATION
 
@@ -40,6 +42,8 @@ class MultiDeviceRecorder:
         self._data_available = threading.Condition(self._lock) # Data available
         self._streams: List[sd.InputStream] = [] # Streams
         self._running = False # Running
+        self._stream_start_times: List[float] = [] # Track when each stream started
+        self._warmup_samples = int(0.5 * sample_rate)  # Discard first 0.5s for stability
 
     # Start recording from all microphones, handling shared devices efficiently.
     def start(self) -> None:
@@ -47,6 +51,7 @@ class MultiDeviceRecorder:
             return # Return
         
         self._streams = [] # Streams
+        self._stream_start_times = []
         self._running = True
         
         # Group indices by device to identify multi-channel devices
@@ -56,12 +61,10 @@ class MultiDeviceRecorder:
                 device_map[device_idx] = []
             device_map[device_idx].append(logical_idx)
             
-        # Create one stream per physical device
+        # Create all streams first (don't start yet)
+        created_streams = []
         for device_idx, logical_indices in device_map.items():
             channels = len(logical_indices)
-            # We assume if a device is selected N times, we want the first N channels
-            # mapped to those selections in order.
-            
             cb = self._make_multichannel_callback(logical_indices)
             
             try:
@@ -73,13 +76,22 @@ class MultiDeviceRecorder:
                     blocksize=self.blocksize,
                     dtype="float32",
                 )
-                self._streams.append(stream)
-                stream.start()
+                created_streams.append(stream)
             except Exception as e:
-                print(f"Error starting stream for device {device_idx}: {e}")
+                print(f"Error creating stream for device {device_idx}: {e}")
                 self._running = False
                 self.stop()
                 raise
+        
+        # Start all streams as simultaneously as possible
+        start_time = time.time()
+        for stream in created_streams:
+            stream.start()
+            self._stream_start_times.append(time.time())
+            self._streams.append(stream)
+        
+        # Give a moment for all streams to stabilize
+        time.sleep(0.05)
 
     # Create a callback that distributes multi-channel data to the correct buffers
     def _make_multichannel_callback(self, logical_indices: List[int]):
@@ -127,20 +139,29 @@ class MultiDeviceRecorder:
     def read_chunk(self, timeout: Optional[float] = None) -> np.ndarray:
         if not self._running: # If not running
             raise RuntimeError("Recorder is not running. Call start() first.") # Raise error
+        
+        # Add warmup samples to required count
+        required_samples = self.chunk_size + self._warmup_samples
+        
         with self._data_available:
             if not self._running:
                 raise RuntimeError("Recorder is not running. Call start() first.")
 
-            # Wait until all buffers have enough samples for one chunk
-            self._wait_for_min_samples_locked(self.chunk_size, timeout)
+            # Wait until all buffers have enough samples for one chunk + warmup
+            self._wait_for_min_samples_locked(required_samples, timeout)
 
-            # Extract chunk_size samples from each buffer
+            # Extract chunk_size + warmup samples from each buffer
             aligned = []
             for ch in range(4):
-                data = self._popleft_samples_locked(ch, self.chunk_size)
+                # Pop the full amount including warmup
+                data = self._popleft_samples_locked(ch, required_samples)
                 if data.ndim > 1:
                     data = data.reshape(-1)
-                aligned.append(data)
+                
+                # Discard the warmup samples, keep the rest
+                # This assumes streams started roughly at the same time,
+                # so skipping N samples on all channels keeps them aligned.
+                aligned.append(data[self._warmup_samples:])
 
         # Stack outside the lock
         block = np.column_stack(aligned)
