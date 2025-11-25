@@ -9,6 +9,7 @@ from config.config import SAMPLE_RATE, SPEED_OF_SOUND, USE_GCC_PHAT, CORRELATION
 
 
 # Measures timing differences between microphones using cross-correlation.
+# This is the standard TDOA calculator optimized for impulsive sounds (clapping, snaps, etc.)
 class TDOACalculator:
     # Set up the calculator with audio settings.
     def __init__(self, sample_rate: int = SAMPLE_RATE, reference_mic: int = REFERENCE_MIC_INDEX,
@@ -58,7 +59,7 @@ class TDOACalculator:
         sig1 = sig1.flatten()
         sig2 = sig2.flatten()
         
-        # Apply bandpass filter if enabled (helps with drone sounds)
+        # Apply bandpass filter if enabled
         if self.apply_bandpass:
             sig1 = self.apply_bandpass_filter(sig1)
             sig2 = self.apply_bandpass_filter(sig2)
@@ -131,10 +132,10 @@ class TDOACalculator:
         bias_override: Optional[Mapping[int, float]] = None,
     ) -> np.ndarray:
 
-        num_mics = audio_signals.shape[1] # Number of microphones
+        num_mics = audio_signals.shape[1]  # Number of microphones
 
         if num_mics < 2:
-            raise ValueError("Need at least 2 microphones") # Need at least 2 microphones
+            raise ValueError("Need at least 2 microphones")
 
         # Get the reference microphone's audio
         ref_signal = audio_signals[:, self.reference_mic]
@@ -152,7 +153,6 @@ class TDOACalculator:
             # gcc_phat(sig1, sig2) returns positive lag when sig1 is delayed relative to sig2
             # This matches what we want (positive TDOA when mic hears sound later than ref)
             time_delay, quality = self.gcc_phat(audio_signals[:, i], ref_signal)
-            # time_delay = time_delay  # No negation needed
             if bias_map:
                 time_delay -= bias_map.get(i, 0.0)
             tdoas.append(time_delay)
@@ -175,5 +175,3 @@ class TDOACalculator:
     # Return a string representation of the TDOA calculator.
     def __repr__(self):
         return f"TDOA Calculator: {self.sample_rate}Hz, ref mic #{self.reference_mic}, GCC-PHAT: {self.use_gcc_phat}"
-
-

@@ -44,4 +44,30 @@ MIC_BIAS_SECONDS = {
     'top_right': 0.0,
 }
 
+# Drone-specific parameters
+# Typical drone propeller acoustic characteristics:
+# - Fundamental frequency: 100-300 Hz (depends on motor RPM)
+# - Strong harmonics at 2f, 3f, 4f, etc.
+# - Blade Passing Frequency (BPF) = RPM * num_blades / 60
 
+DRONE_FUNDAMENTAL_RANGE = (80, 400)  # Hz - typical drone fundamental frequency range
+DRONE_NUM_HARMONICS = 12  # Number of harmonics to consider for harmonic methods
+DRONE_HARMONIC_BANDWIDTH = 15.0  # Hz - bandwidth around each harmonic for filtering
+
+# Frequency bands optimized for drone localization
+# Each tuple: (low_freq, high_freq, weight)
+DRONE_FREQUENCY_BANDS = [
+    (80, 200, 1.0),      # Fundamental range - most important
+    (200, 400, 0.9),     # First harmonic range
+    (400, 800, 0.8),     # Second harmonic range
+    (800, 1600, 0.6),    # Higher harmonics
+    (1600, 3200, 0.4),   # Upper range - less reliable but still useful
+]
+
+# SNR threshold for band selection (dB)
+DRONE_SNR_THRESHOLD = 3.0
+
+# Preprocessing parameters
+DRONE_HIGHPASS_FREQ = 60.0  # Hz - remove wind/rumble but keep fundamental
+DRONE_NOTCH_FREQS = [50.0, 60.0]  # Hz - power line interference
+DRONE_NOTCH_Q = 30.0  # Quality factor for notch filters
